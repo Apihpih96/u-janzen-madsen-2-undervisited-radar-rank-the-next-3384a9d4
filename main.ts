@@ -28,7 +28,6 @@ interface Features {
   velocityTrend: number;
   growthSlope: number;
   growthSlopeReliable: boolean;
-  growthConsistency: number;
   accel3: number;
   favRatio: number;
   session: number;
@@ -36,9 +35,7 @@ interface Features {
   visits: number;
   isNew: boolean;
   postReleaseDays: number;
-  isLaunchPhase: boolean;
   engagementScore: number;
-  maxDaily: number;
 }
 
 function computeFeatures(game: Game): Features {
@@ -46,20 +43,19 @@ function computeFeatures(game: Game): Features {
   const recent3 = d.slice(-3).reduce((a, b) => a + b, 0) / 3;
   const recent7 = d.slice(-7).reduce((a, b) => a + b, 0) / 7;
   const early7 = d.slice(0, 7).reduce((a, b) => a + b, 0) / 7;
-  const maxDaily = Math.max(...d);
 
   let firstNonZeroIdx = -1;
   for (let i = 0; i < d.length; i++) {
     if (d[i] > 0) { firstNonZeroIdx = i; break; }
   }
   const daysSinceRelease = game.days_since_release;
+  // New game: strictly less than 14 days (14 days = established enough for trend analysis)
   const isNew = daysSinceRelease < 14;
   const postReleaseDays = firstNonZeroIdx >= 0 ? d.length - firstNonZeroIdx : 0;
-  const isLaunchPhase = postReleaseDays < 7 && isNew;
 
-  // Spike detection: compare last 2 days to previous period
-  const last2 = (d[12] + d[13]) / 2;
+  // Spike detection
   let spikeRatio = 1;
+  const last2 = (d[12] + d[13]) / 2;
   if (isNew && firstNonZeroIdx >= 0) {
     const postRelease = d.slice(firstNonZeroIdx);
     if (postRelease.length >= 7) {
@@ -74,19 +70,13 @@ function computeFeatures(game: Game): Features {
     spikeRatio = prev5 > 0 ? last2 / prev5 : (last2 > 0 ? 10 : 1);
   }
 
-  // Spike penalty - NO penalty during launch phase (first 7 post-release days)
-  // Launch growth is expected, not a suspicious spike
   let spikePenalty = 1;
-  if (isLaunchPhase) {
-    spikePenalty = 1.0;
-  } else {
-    if (spikeRatio > 10) spikePenalty = 0.1;
-    else if (spikeRatio > 5) spikePenalty = 0.2;
-    else if (spikeRatio > 3) spikePenalty = 0.4;
-    else if (spikeRatio > 2) spikePenalty = 0.7;
-  }
+  if (spikeRatio > 10) spikePenalty = 0.1;
+  else if (spikeRatio > 5) spikePenalty = 0.2;
+  else if (spikeRatio > 3) spikePenalty = 0.4;
+  else if (spikeRatio > 2) spikePenalty = 0.7;
 
-  // Consistency (coefficient of variation)
+  // Consistency
   let cv7 = 0;
   if (isNew && firstNonZeroIdx >= 0) {
     const postRelease = d.slice(firstNonZeroIdx);
@@ -123,7 +113,6 @@ function computeFeatures(game: Game): Features {
   // Linear growth slope - reliable only with >=7 post-release days
   let growthSlope = 0;
   let growthSlopeReliable = false;
-  let growthConsistency = 0;
   if (firstNonZeroIdx >= 0) {
     const post = d.slice(firstNonZeroIdx);
     const n = post.length;
@@ -137,15 +126,6 @@ function computeFeatures(game: Game): Features {
       const sumXX = x.reduce((s, xi) => s + xi * xi, 0);
       const denom = n * sumXX - sumX * sumX;
       growthSlope = denom !== 0 ? (n * sumXY - sumX * sumY) / denom : 0;
-
-      // R-squared for growth consistency
-      const yMean = sumY / n;
-      const ssTot = y.reduce((s, yi) => s + (yi - yMean) ** 2, 0);
-      const ssRes = y.reduce((s, yi, i) => {
-        const pred = growthSlope * x[i] + (sumY - growthSlope * sumX) / n;
-        return s + (yi - pred) ** 2;
-      }, 0);
-      growthConsistency = ssTot > 0 ? 1 - ssRes / ssTot : 0;
     }
   }
 
@@ -171,7 +151,6 @@ function computeFeatures(game: Game): Features {
     velocityTrend,
     growthSlope,
     growthSlopeReliable,
-    growthConsistency,
     accel3,
     favRatio,
     session,
@@ -179,15 +158,11 @@ function computeFeatures(game: Game): Features {
     visits,
     isNew,
     postReleaseDays,
-    isLaunchPhase,
     engagementScore,
-    maxDaily,
   };
 }
 
-type WeekType = 'nothing' | 'quiet' | 'normal' | 'viral';
-
-function detectWeekType(games: Game[]): WeekType {
+function detectWeekType(games: Game[]): 'nothing' | 'quiet' | 'normal' | 'viral' {
   const established = games.filter(g => g.visits >= 25000);
   if (established.length === 0) return 'normal';
 
@@ -206,11 +181,9 @@ function detectWeekType(games: Game[]): WeekType {
   return 'viral';
 }
 
-function scoreGame(game: Game, weekType: WeekType): number {
+function scoreGame(game: Game, weekType: string): number {
   const f = computeFeatures(game);
   const cv = f.isNew ? f.cv3 : f.cv7;
-  const isVeryNew = f.days <= 3;
-  const isLaunch = f.isLaunchPhase;
 
   // === BASELINE: small constant + minor velocity component ===
   let score = 80 + Math.min(f.recent7, 300) * 0.25;
@@ -218,47 +191,27 @@ function scoreGame(game: Game, weekType: WeekType): number {
   // === HARD FILTERS ===
   score *= f.spikePenalty;
 
-  // CV penalty - much lighter for very new games (they naturally have high variance)
-  if (isVeryNew) {
-    // Very new games: almost no CV penalty, they have few data points
-    if (cv > 2.0) score *= 0.7;
-    else if (cv > 1.5) score *= 0.85;
-    else if (cv > 1.0) score *= 0.95;
-  } else if (f.isNew) {
-    // New games (4-13 days): moderate CV penalty
-    if (cv > 1.0) score *= 0.5;
-    else if (cv > 0.7) score *= 0.7;
-    else if (cv > 0.5) score *= 0.85;
-    else if (cv < 0.25) score *= 1.1;
-  } else {
-    // Established games: standard CV penalty
-    if (cv > 1.0) score *= 0.3;
-    else if (cv > 0.7) score *= 0.5;
-    else if (cv > 0.5) score *= 0.7;
-    else if (cv < 0.25) score *= 1.1;
-  }
+  if (cv > 1.0) score *= 0.3;
+  else if (cv > 0.7) score *= 0.5;
+  else if (cv > 0.5) score *= 0.7;
+  else if (cv < 0.25) score *= 1.1;
 
-  // Recent3 thresholds - must have meaningful recent activity
-  // For established games with high velocity trend, be more lenient
-  const highVtEstablished = !f.isNew && f.velocityTrend >= 2.5;
   if (f.recent3 < 50) score *= 0.1;
   else if (f.recent3 < 100) score *= 0.2;
   else if (f.recent3 < 200) score *= 0.4;
-  else if (f.recent3 < 300) score *= highVtEstablished ? 0.8 : 0.6;
-  else if (f.recent3 < 400) score *= highVtEstablished ? 0.9 : 0.8;
+  else if (f.recent3 < 300) score *= 0.6;
+  else if (f.recent3 < 400) score *= 0.8;
 
-  // Acceleration penalties
   if (f.accel3 < -200) score *= 0.3;
   else if (f.accel3 < -50) score *= 0.6;
 
-  // Old established games with no growth
   if (!f.isNew && f.days > 90 && f.velocityTrend < 1.1) score *= 0.4;
   if (!f.isNew && f.days > 150) score *= 0.5;
 
-  // Near 25k ceiling with no growth
   if (f.visits > 22000 && f.velocityTrend < 1.05) score *= 0.4;
 
   // === GROWTH TRAJECTORY (primary multiplier for established games) ===
+  // Only for established games (not new)
   if (!f.isNew) {
     if (f.velocityTrend >= 2.0) score *= 1.5;
     else if (f.velocityTrend >= 1.5) score *= 1.3;
@@ -274,25 +227,19 @@ function scoreGame(game: Game, weekType: WeekType): number {
     else if (f.growthSlope > 5) score *= 1.05;
   }
 
-  // Growth consistency bonus
-  if (f.growthSlopeReliable && f.growthConsistency > 0.7 && f.growthSlope > 0) {
-    score *= 1.1;
-  }
-
   if (f.accel3 > 200) score *= 1.15;
   else if (f.accel3 > 50) score *= 1.05;
 
   // === ENGAGEMENT ===
   if (f.isNew) {
-    // New games: engagement is primary signal (cap at 1.5x for very new, 1.4x for older new)
-    const cap = f.days <= 7 ? 1.5 : 1.4;
-    if (f.engagementScore >= 2.0) score *= cap;
-    else if (f.engagementScore >= 1.5) score *= Math.min(1.4, cap);
-    else if (f.engagementScore >= 1.0) score *= 1.25;
+    // New games: engagement is primary signal (cap at 1.6x)
+    if (f.engagementScore >= 2.0) score *= 1.6;
+    else if (f.engagementScore >= 1.5) score *= 1.5;
+    else if (f.engagementScore >= 1.0) score *= 1.3;
     else if (f.engagementScore >= 0.5) score *= 1.1;
     // Extra session bonus
-    if (f.session > 20 && f.favRatio > 0.04) score *= 1.1;
-    if (f.session > 15 && f.favRatio > 0.05) score *= 1.05;
+    if (f.session > 20 && f.favRatio > 0.04) score *= 1.15;
+    if (f.session > 15 && f.favRatio > 0.05) score *= 1.1;
   } else {
     // Established: engagement amplifies growth
     if (f.velocityTrend > 1.05) {
@@ -306,22 +253,12 @@ function scoreGame(game: Game, weekType: WeekType): number {
   // === NEW GAME SPECIFIC ===
   if (f.isNew) {
     // Strong steady launch: consistent velocity + positive trend + engagement
-    // Require higher velocity_trend for the bonus
-    if (f.recent3 > 400 && cv < 0.3 && f.velocityTrend > 1.2 && f.engagementScore >= 1.0) score *= 1.3;
-    else if (f.recent3 > 200 && cv < 0.4 && f.velocityTrend > 1.15 && f.engagementScore >= 0.8) score *= 1.15;
-    else if (f.recent3 > 100 && cv < 0.5 && f.velocityTrend > 1.1) score *= 1.05;
+    if (f.recent3 > 400 && cv < 0.3 && f.velocityTrend > 1.0 && f.engagementScore >= 1.0) score *= 1.3;
+    else if (f.recent3 > 200 && cv < 0.4 && f.velocityTrend > 1.0 && f.engagementScore >= 0.8) score *= 1.15;
+    else if (f.recent3 > 100 && cv < 0.5 && f.velocityTrend > 1.0) score *= 1.05;
 
-    // Declining early trend but strong engagement + high recent3 = staying power
-    // Don't penalize launch-phase games with declining trend if they have high engagement
-    if (f.velocityTrend < 1.0 && f.engagementScore >= 1.2) {
-      if (isLaunch && f.recent3 > 500) {
-        score *= 1.3;  // Boost for launch-phase with high engagement
-      } else {
-        score *= 1.2;
-      }
-    }
-    // Reduce engagement bonus for new games with flat/declining trend
-    // (handled by not adding extra bonus when velocityTrend < 1.15)
+    // Declining early trend but strong engagement = staying power
+    if (f.velocityTrend < 1.0 && f.engagementScore >= 1.2) score *= 1.4;
   }
 
   // === RECENCY ===
@@ -332,34 +269,15 @@ function scoreGame(game: Game, weekType: WeekType): number {
   // === WEEK-TYPE ADJUSTMENTS ===
   switch (weekType) {
     case 'viral':
-      // Viral week: reward growth, heavily penalize declining trends
       if (f.recent3 > 100) score *= 1.15;
       if (!f.isNew && f.velocityTrend > 1.0) score *= 1.1;
       if (f.isNew) score *= 1.1;
       if (f.engagementScore >= 1.0) score *= 1.1;
-      // Heavy penalty for declining trends in viral week
-      if (f.velocityTrend < 1.0) score *= 0.3;
-      // Very new games with high velocity trend get extra boost
-      if (f.isNew && f.velocityTrend >= 3.0) score *= 1.5;
-      // Viral week: boost high velocity trend games aggressively
-      if (f.velocityTrend >= 4.0) score *= 1.3;
-      else if (f.velocityTrend >= 2.5) score *= 1.2;
-      else if (f.velocityTrend >= 1.5) score *= 1.1;
       break;
 
     case 'normal':
-      if (!f.isNew) {
-        if (f.velocityTrend >= 3.0) score *= 1.5;
-        else if (f.velocityTrend >= 2.5) score *= 1.4;
-        else if (f.velocityTrend >= 2.0) score *= 1.25;
-        else if (f.velocityTrend >= 1.5) score *= 1.15;
-        else if (f.velocityTrend >= 1.3) score *= 1.1;
-      }
+      if (!f.isNew && f.velocityTrend >= 1.3) score *= 1.1;
       if (f.growthSlopeReliable && f.growthSlope > 20) score *= 1.05;
-      // Penalize declining trends
-      if (f.velocityTrend < 1.0) score *= 0.6;
-      // Reduce engagement bonus for established games with low engagement
-      else if (f.velocityTrend > 1.05 && f.engagementScore < 0.8) score *= 0.9;
       break;
 
     case 'quiet':
@@ -377,10 +295,10 @@ function scoreGame(game: Game, weekType: WeekType): number {
       // Engagement critical in quiet weeks
       if (f.engagementScore >= 1.5) score *= 1.3;
       else if (f.engagementScore >= 1.0) score *= 1.15;
-      // New games need strong signals - but launch-phase games with high recent3 get a pass
+      // New games need strong signals
       if (f.isNew) {
-        if (f.recent3 < 500 && !isLaunch) score *= 0.5;
-        if (f.engagementScore < 1.0 && !isLaunch) score *= 0.5;
+        if (f.recent3 < 500) score *= 0.5;
+        if (f.engagementScore < 1.0) score *= 0.5;
       }
       break;
   }
@@ -421,7 +339,7 @@ function main() {
       break;
     case 'normal':
       maxPicks = 8;
-      threshold = 220;
+      threshold = 200;
       break;
     case 'viral':
       maxPicks = 10;
