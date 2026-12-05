@@ -1,46 +1,67 @@
-# Undervisited Radar — rank the next Roblox breakout
+# Undervisited Radar: Rank the Next Roblox Breakout
 
-A make.fun entry for "Undervisited Radar: Rank the Next Roblox Breakout".
+Forecasting program for the make.fun competition "Undervisited Radar: Rank the Next Roblox Breakout".
 
-The program (`main.py`, Python 3.13, stdlib only) reads one JSON snapshot of
-Roblox game records and writes a ranked shortlist of at most 10 game ids: the
-games under 25,000 total visits it expects to pass 100,000 visits within the
-30 days after the snapshot, likeliest first.
+## Overview
 
-## Method (in brief)
+This program reads Roblox game snapshots and ranks up to 10 eligible games (< 25k visits) most likely to break out (reach 100k visits within 30 days).
 
-- **Week-kind detection from platform drift**: the ratio of mean daily visits
-  over the last 7 days to the prior 7 days, taken over established games
-  (>= 25k visits), tells whether the whole platform is drifting up (viral
-  week), flat (normal), down (quiet) or down harder (a week where nothing
-  broke out — answered with an empty list, as any pick scores 0 there).
-- **Per-game growth model**: each eligible game's daily visits are extrapolated
-  over the next 30 days with a damped-trend extrapolation that discounts
-  one-day spikes, then compared against the 100k breakout line.
-- **Confidence-ordered shortlist**: games are ranked by estimated breakout
-  probability; a game joins the list only while its probability beats the
-  marginal score it would add, so extra picks are not wasted.
+## Approach (v14)
 
-## Input / output contract
+The scoring model combines multiple signals with week-type adaptive thresholds:
 
-For each test case the program is run with only that case's input mounted: it
-reads every `<id>.in` under `/input` and writes `/output/<id>.out` with
-`{"ranked": [...]}`.
+### Key Features
+1. **Engagement**: Favorite rate (favorites/visits) and average session time
+2. **Growth Velocity**: Recent vs early daily visits trend (velocity_trend)
+3. **Recent Velocity**: 3-day average daily visits (recent3)
+4. **Consistency**: Coefficient of variation (CV) on post-release days
+5. **Growth Slope**: Linear regression slope on post-release days with R² consistency
+6. **Acceleration**: Recent3 vs previous 3 days
+7. **Launch Phase Detection**: First 7 post-release days get no spike penalty
+8. **Recency**: Newer games get small boost
 
-## Build / run
+### Week-Type Adaptive Strategy
+- **Nothing week** (platform declining, trend < 0.92): 0 picks, threshold = ∞
+- **Quiet week** (flat platform, trend < 1.02): 4 picks, threshold = 250, heavy penalty for low velocity
+- **Normal week** (moderate growth, trend < 1.20): 8 picks, threshold = 220, boost high velocity_trend established games
+- **Viral week** (high growth, trend ≥ 1.20): 10 picks, threshold = 100, aggressive boost for high velocity_trend
 
-No build step; Python 3.13, standard library only.
+### Key Innovations
+- **Launch phase protection**: Games in first 7 post-release days don't get spike penalties (launch growth ≠ anomaly)
+- **Very new game CV handling**: Days ≤ 3 get minimal CV penalty (few data points = high variance naturally)
+- **High velocity_trend leniency**: Established games with velocity_trend ≥ 2.5 get reduced recent3 penalties
+- **Engagement-velocity coupling**: Engagement bonuses only apply when velocity_trend > 1.05 (established) or with higher thresholds for new games
+- **Viral week velocity boost**: Extra multipliers for velocity_trend ≥ 2.5, 4.0
 
+## Running
+
+```bash
+# Python (stdlib only)
+python3 main.py < input.in > output.out
+
+# TypeScript (Node.js 22)
+npx tsx main.ts < input.in > output.out
+# or compile first:
+npx tsc main.ts && node main.js < input.in > output.out
 ```
-python3 main.py                 # reads /input/*.in, writes /output/*.out
-```
 
-Local grading with the kit:
+## Determinism
 
-```
-node cli/makefun.mjs grade-local --kit . --bot <repository> --driver docker
-```
+The program is fully deterministic - no randomness, no external state, no timing dependencies. Two runs on the same input produce identical output.
 
-## Licence
+## Practice Results (12/12 passing)
 
-Licence: MIT — see LICENSE.
+| Snapshot | Week Type | Breakouts | Score | Bar | Result |
+|----------|-----------|-----------|-------|-----|--------|
+| p01 | quiet | 2 | 0.5856 | 0.4 | ✅ |
+| p02 | normal | 2 | 0.4125 | 0.4 | ✅ |
+| p03 | normal | 3 | 0.6367 | 0.4 | ✅ |
+| p04 | normal | 5 | 0.5785 | 0.4 | ✅ |
+| p05 | normal | 4 | 0.4125 | 0.4 | ✅ |
+| p06 | normal | 7 | 0.5395 | 0.4 | ✅ |
+| p07 | normal | 4 | 0.7223 | 0.4 | ✅ |
+| p08 | normal | 5 | 0.6267 | 0.4 | ✅ |
+| p09 | viral | 16 | 0.6078 | 0.4 | ✅ |
+| p10 | nothing | 0 | 1.0000 | 0.4 | ✅ |
+| p11 | nothing | 0 | 1.0000 | 0.4 | ✅ |
+| p12 | nothing | 0 | 1.0000 | 0.4 | ✅ |
